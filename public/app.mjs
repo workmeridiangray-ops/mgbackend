@@ -1,5 +1,7 @@
 import {rankTasks,focusBoard,PROGRESS} from './focus.mjs';
 import {createWorkspace} from './workspace.mjs';
+import {renderReports} from './reports.mjs';
+import {openImport} from './importer.mjs';
 import {GST_RATES,STATES,gstBreakdown,rupeesInWords,validGstin,stateCode} from './gst.mjs';
 const $ = id => document.getElementById(id);
 const node = (tag,text,cls) => {
@@ -16,7 +18,7 @@ const funnels={
 const stages=['New','Contacted','Replied','Meeting Booked','Qualified','Quote Sent','Negotiation','Won','Lost','On Hold'];
 const quickNavigation={home:'Home',focus:'Focus',day:'Today',tasks:'Tasks & Follow-ups',calendar:'Calendar',ws:'Pages'};
 const navigation={
-  Workspace:{overview:'Overview',hub:'Business Hub',library:'Library'},
+  Workspace:{overview:'Overview',hub:'Business Hub',reports:'Reports',library:'Library'},
   Sales:{leads:'Leads',opportunities:'Opportunities',companies:'Accounts',contacts:'Contacts'},
   Communications:{emails:'Mail',meetings:'Meetings',calls:'Calls',notes:'Notes'},
   Delivery:{projects:'Projects',designs:'Design Studio',jobs:'Production',books:'Publishing'},
@@ -1382,8 +1384,8 @@ function render() {
   $('toolbar').hidden=special;
   $('metrics').hidden=screen!=='leads'&&screen!=='overview';
   $('export').hidden=$('export').hidden||screen==='settings';
-  const createKey=screen==='ws'?'pages':screen==='focus'||screen==='hub'?'tasks':screen==='library'?'pages':screen==='day'?'tasks':screen==='home'||screen==='overview'?'leads':screen==='calendar'?'meetings':screen;
-  $('create').hidden=screen==='home';
+  const createKey=screen==='ws'?'pages':screen==='focus'||screen==='hub'?'tasks':screen==='library'?'pages':screen==='day'?'tasks':screen==='home'||screen==='overview'||screen==='reports'||screen==='settings'?'leads':screen==='calendar'?'meetings':screen;
+  $('create').hidden=screen==='home'||screen==='reports';
   $('create').textContent=screen==='emails'?'Compose draft':'New '+label[createKey].toLowerCase();
   $('create').onclick=()=>edit(createKey,screen==='day'?{due_on:selectedDay}:{});
   if(screen==='settings'){
@@ -1395,6 +1397,8 @@ function render() {
     $('create').textContent='New meeting note';
     $('create').onclick=()=>meetingNote();
   }
+  $('import').hidden=!['leads','contacts','companies'].includes(screen);
+  $('import').onclick=()=>openImport(screen,{$,node,data,funnels,stages,supa:(path,options)=>supa(path,options),refresh:()=>refresh(),render:()=>render(),message:text=>message(text)});
   $('mail-folders').hidden=true;
   $('mail-help').hidden=screen!=='emails';
   $('folder').value=mailFolder;
@@ -1451,6 +1455,7 @@ function renderRows() {
   if(screen==='overview') return renderOverview();
   if(screen==='calendar') return renderCalendar();
   if(screen==='settings') return renderSettings();
+  if(screen==='reports') return renderReports($('records'),{data,node,money,total,balance,today,stages,funnels,lookup,action,Node,open:(key,row)=>edit(key,row)});
   const matches=rows();
   leadPage=Math.min(leadPage,Math.max(0,Math.ceil(matches.length/50)-1));
   const current=screen==='leads'?matches.slice(leadPage*50,leadPage*50+50):matches;

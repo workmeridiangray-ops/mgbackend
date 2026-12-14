@@ -1,0 +1,23 @@
+import assert from 'node:assert/strict';
+import {periodStart, pipeline, conversion, aging, monthly, staleLeads, workload} from '../public/reports.mjs';
+assert.equal(periodStart('fy', '2026-12-14'), '2026-04-01');
+assert.equal(periodStart('fy', '2027-02-01'), '2026-04-01');
+assert.equal(periodStart('month', '2026-12-14'), '2026-12-01');
+assert.equal(periodStart('quarter', '2026-12-14'), '2026-09-16');
+const leads = [{stage: 'New', amount: 100, source: 'Web'}, {stage: 'Won', amount: 50, source: 'Web'}, {stage: 'Lost', source: 'Web'}, {stage: 'Won', amount: 10, source: 'Referral'}];
+assert.deepEqual(pipeline(leads, ['New', 'Won']).map(p => [p.count, p.value]), [[1, 10000], [2, 6000]]);
+const web = conversion(leads, 'source').find(g => g.name === 'Web');
+assert.deepEqual([web.leads, web.won, web.lost, web.rate], [3, 1, 1, 50]);
+const bills = [{id: 1, due_on: '2026-12-20', issued: '2026-12-01'}, {id: 2, due_on: '2026-11-01', issued: '2026-10-01'}, {id: 3, due_on: '2026-08-01'}];
+const owed = {1: 100, 2: 200, 3: 0};
+const a = aging(bills, b => owed[b.id], '2026-12-14');
+assert.deepEqual(a.map(b => b.amount), [100, 0, 200, 0, 0]);
+const m = monthly([{issued: '2026-12-02', q: 1}], [{issued: '2026-12-05', amount: 10, tds: 1}], () => 500, 3, '2026-12-14');
+assert.deepEqual(m.map(r => r.month), ['2026-10', '2026-11', '2026-12']);
+assert.deepEqual([m[2].invoiced, m[2].received], [500, 1100]);
+const data = {leads: [{id: 'a', stage: 'New', created_at: '2026-10-01'}, {id: 'b', stage: 'New', created_at: '2026-10-01'}, {id: 'c', stage: 'New', created_at: '2026-12-10'}],
+  tasks: [{lead_id: 'a', due_on: '2026-12-20', done: false}], notes: [], emails: [], meetings: [], calls: []};
+assert.deepEqual(staleLeads(data, '2026-12-14').map(l => l.id), ['b']);
+const w = workload([{owner: 'A', due_on: '2026-12-01'}, {owner: 'A', due_on: '2026-12-14'}, {done: true, owner: 'B'}], '2026-12-14');
+assert.deepEqual(w, [{owner: 'A', open: 2, overdue: 1, today: 1}]);
+console.log('reports ok');

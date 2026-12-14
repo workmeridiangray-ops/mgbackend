@@ -886,3 +886,11 @@ input,select,textarea{color:var(--ink);border-color:#dedede}
 .settings-list { display:grid; grid-template-columns:max-content 1fr; gap:6px 18px; margin:10px 0; }
 .settings-list dt { color:var(--muted); }
 .settings-list dd { margin:0; overflow-wrap:anywhere; }
+.report-periods { margin-bottom:12px; }
+.report-tiles { grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); }
+.report-panel { grid-column:1/-1; margin-top:14px; }
+.report-panel .table-wrap { max-height:none; }
+.report-bar { display:block; height:8px; min-width:2px; border-radius:4px; background:var(--blue); opacity:.75; }
+.report-panel td:has(.report-bar) { width:28%; }
+.import-map { margin-top:6px; }
+.import-preview ul { margin:4px 0 0 18px; }

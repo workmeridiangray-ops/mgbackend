@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "node test/gst.test.mjs && node test/screens.test.mjs && V1=1 node test/screens.test.mjs && node test/gst-flow.test.mjs"
+    "test": "node test/gst.test.mjs && node test/screens.test.mjs && V1=1 node test/screens.test.mjs && node test/gst-flow.test.mjs && node test/reports.test.mjs && node test/importer.test.mjs"
   },
   "devDependencies": {"esbuild": "^0.28.2", "jsdom": "^31.3.0"}
 }
