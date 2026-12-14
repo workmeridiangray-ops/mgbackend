@@ -30,6 +30,8 @@ export function createStore(seed) {
     const ok = (data, status = 200) => new Response(JSON.stringify(data), {status, headers: {'Content-Type': 'application/json'}});
     if (path === '/auth/v1/token') return ok({access_token: 'fresh', refresh_token: 'r2', expires_at: Math.floor(Date.now() / 1000) + 3600, user: {id: 'u1', email: 'founder@example.test'}});
     if (path === '/auth/v1/logout') return ok({});
+    if (path === '/auth/v1/user') return ok(method === 'PUT' ? {id: 'u1', email: 'founder@example.test'} : {id: 'u1', email: 'founder@example.test'});
+    if (path === '/auth/v1/recover') return ok({});
     if (path.startsWith('/rest/v1/rpc/')) {
       const fn = path.slice('/rest/v1/rpc/'.length);
       const handler = seed.__rpc?.[fn];

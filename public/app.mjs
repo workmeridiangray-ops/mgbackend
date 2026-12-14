@@ -3,6 +3,7 @@ import {createWorkspace} from './workspace.mjs';
 import {renderReports} from './reports.mjs';
 import {openImport} from './importer.mjs';
 import {startReminders} from './reminders.mjs';
+import {teamAccessPanel} from './team.mjs';
 import {GST_RATES,STATES,gstBreakdown,rupeesInWords,validGstin,stateCode} from './gst.mjs';
 const $ = id => document.getElementById(id);
 const node = (tag,text,cls) => {
@@ -80,7 +81,7 @@ Object.assign(choices,{
   jobStatus:['Queued','Printing','Quality check','Dispatched','Delivered'],
   bookStatus:['Manuscript','Editing','Layout','Proof','Published'],
   billTypes:['Quotation','Invoice','Pro forma','Vendor bill'],
-  events:['Project created','Design approved','Job dispatched','Project delivered','Opportunity won'],
+  events:['Lead won','Opportunity won','Project created','Design approved','Job dispatched','Project delivered'],
 });
 for(const [key,[name,...spec]] of Object.entries(business)){
   label[key]=name;
@@ -117,6 +118,7 @@ function businessColumns(key){
   const columns=fields[key].filter(([,caption,type])=>!['textarea','url'].includes(type)).map(([property,caption,type])=>
     [caption,fields[type]?row=>lookup(type,row[property])?.name||lookup(type,row[property])?.title:property]);
   if(key==='jobs') columns.push(['Artwork revision',row=>lookup('designs',row.proof_id)?.revision]);
+  if(key==='rules') columns.push(['Tasks created',row=>String(data.tasks.filter(task=>String(task.source_id||'').startsWith('rule:'+row.id+':')).length)]);
   if(key==='bills') columns.push(['Estimated cost',r=>r.line_items?money(r.line_items.reduce((sum,x)=>sum+Math.round(x.qty*cents(x.cost)),0)):'—']);
   if(key==='bills') columns.splice(3,0,['Total',row=>money(total(row))],['Due',row=>row.kind==='Invoice'?money(balance(row)):'—']);
   return columns;
@@ -1169,6 +1171,7 @@ async function refresh() {
       fields[key].push(...extra.filter(([name])=>!known.has(name)));
     }
   }
+  data.members=schemaV2?await supa('/rest/v1/crm_members?select=user_id,email,role,invited_at,created_at').catch(()=>[]):[];
 }
 function selectOptions(element,items,empty) {
   element.replaceChildren();
@@ -1550,6 +1553,7 @@ function renderRows() {
     split.append(wrap,opportunityInspector(opportunity,nextFollowUps.get(opportunity.lead_id)));
     $('records').replaceChildren(split);
   }else $('records').replaceChildren(...(screen==='leads'?[pager(),wrap]:[wrap]));
+  if(screen==='team') $('records').prepend(teamAccessPanel({node,data,session,onChanged:async()=>{await refresh();render();}}));
 }
 function edit(key,row={}) {
   if(key==='pages'){
@@ -1785,6 +1789,45 @@ $('export').onclick=()=>{
   const link=node('a');link.href=URL.createObjectURL(new Blob([csv],{type:'text/csv;charset=utf-8'}));link.download='meridian-gray-'+screen+'.csv';link.click();
   setTimeout(()=>URL.revokeObjectURL(link.href),1000);
 };
+$('forgot').onclick=async()=>{
+  const email=$('sign-in').elements.email.value.trim();
+  if(!email){$('login-message').textContent='Type your email above, then choose Forgot password.';return;}
+  try{
+    await supa('/auth/v1/recover?redirect_to='+encodeURIComponent(location.origin+'/'),{method:'POST',body:{email},token:null});
+  }catch{}
+  $('login-message').textContent='If '+email+' has access, a link to set a new password is on its way.';
+};
+$('set-password').onsubmit=async event=>{
+  event.preventDefault();
+  const form=event.currentTarget,{password,confirm}=Object.fromEntries(new FormData(form));
+  if(password!==confirm){$('login-message').textContent='The two passwords do not match.';return;}
+  form.querySelector('button').disabled=true;
+  try{
+    await supa('/auth/v1/user',{method:'PUT',body:{password}});
+    form.reset();form.hidden=true;$('sign-in').hidden=false;$('forgot').hidden=false;
+    await enter();
+  }catch(e){$('login-message').textContent=e.message;}
+  finally{form.querySelector('button').disabled=false;}
+};
+/** Links from invite and password emails land here with the session in the address. */
+async function acceptEmailLink(){
+  const params=new URLSearchParams(location.hash.slice(1));
+  if(params.get('error_description')){history.replaceState(null,'',location.pathname);showLogin(params.get('error_description'));return true;}
+  if(!params.get('access_token')) return false;
+  history.replaceState(null,'',location.pathname);
+  session={access_token:params.get('access_token'),refresh_token:params.get('refresh_token'),expires_at:Number(params.get('expires_at'))||Math.floor(Date.now()/1000)+3600};
+  session.user=await supa('/auth/v1/user');
+  if(['invite','recovery'].includes(params.get('type'))){
+    const keep=session;
+    showLogin();
+    session=keep;
+    $('sign-in').hidden=true;$('forgot').hidden=true;$('set-password').hidden=false;
+    $('login').querySelector('h1').textContent=params.get('type')==='invite'?'Welcome to Meridian Gray':'Reset your password';
+    return true;
+  }
+  await enter();
+  return true;
+}
 $('sign-in').onsubmit=async event=>{
   event.preventDefault();
   const form=event.currentTarget, button=form.querySelector('button');
@@ -1801,5 +1844,6 @@ try {
   if(!config.ok) throw new Error('CRM setup is incomplete. Add the Supabase settings before signing in.');
   configuration=await config.json();
   const existing=sessionStorage.getItem('mg-session');
-  if(existing){ session=JSON.parse(existing);await enter(); }
+  if(await acceptEmailLink()){}
+  else if(existing){ session=JSON.parse(existing);await enter(); }
 }catch(e){showLogin(e.message);}

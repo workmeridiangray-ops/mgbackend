@@ -1,13 +1,32 @@
-# Meridian Gray CRM (staging)
+# Meridian Gray CRM
 
-Code recovered on 14 Dec 2026 from the live Worker `meridian-gray-crm-staging`
-(deployed 9 Dec), because no repository held it.
+The team's internal CRM. It runs as the Cloudflare Worker `meridian-gray-crm-staging`
+(https://meridian-gray-crm-staging.work-meridiangray.workers.dev/) with data in Supabase.
 
-- `src/worker.mjs`: the Worker, taken from Cloudflare.
-- `public/`: the screens (index.html, app.mjs, workspace.mjs, blocks.mjs,
-  dbview.mjs, focus.mjs, style.css), copied byte for byte from the live site and
-  checked against SHA-256 hashes taken in the browser.
-- Data lives in Supabase (tables `crm_*`, RPCs `crm_accept_quote`,
-  `crm_ingest_event`, `crm_today_brief`). The SQL migrations are not in here yet.
+Code recovered on 14 Dec 2026 from the live Worker (deployed 9 Dec), because no repository held it.
+The recovered copy is commit e965abe; everything after that is new work.
 
-Nothing here has been redeployed.
+## What's here
+
+- `src/worker.mjs`: the Worker. Serves the screens, `/api/config`, website quote intake
+  (`/api/quote`), automation webhooks (`/api/events`, `/api/brief`) and team access (`/api/team/*`).
+- `public/`: the screens. `app.mjs` is the main app; `gst.mjs`, `reports.mjs`, `importer.mjs`,
+  `reminders.mjs` and `team.mjs` are the newer modules.
+- `migrations/`: database changes, numbered, to run in the Supabase SQL editor.
+- `test/`: `npm test` loads every screen in jsdom against an in-memory database, and runs the
+  migrations in Postgres (PGlite).
+
+## Putting a new version live
+
+1. Run any new file in `migrations/` in the Supabase SQL editor (each is safe to run twice).
+2. In Supabase Auth → URL configuration, add the CRM address to the redirect URLs, so invite and
+   password-reset emails open the CRM.
+3. Deploy the Worker: `npx wrangler deploy` (secrets stay as they are).
+
+The screens check whether the database has migration 001 and hide the GST, TDS and team fields
+until it does, so deploying the Worker before the migration does not break anything.
+
+## Secrets (set with `wrangler secret put`, never committed)
+
+`SUPABASE_SERVICE_ROLE_KEY`, `INTAKE_TOKEN`, `AUTOMATION_TOKEN`. Plain vars: `SUPABASE_URL`,
+`SUPABASE_PUBLISHABLE_KEY`.

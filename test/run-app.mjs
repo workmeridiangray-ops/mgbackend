@@ -5,12 +5,12 @@ import * as esbuild from 'esbuild';
 import {createStore} from './mock-supabase.mjs';
 
 const root = new URL('../public/', import.meta.url);
-export async function loadApp({seed, signedIn = true} = {}) {
+export async function loadApp({seed, signedIn = true, url = 'https://crm.test/', api = {}} = {}) {
   const store = createStore(seed);
   const bundle = await esbuild.build({entryPoints: [new URL('app.mjs', root).pathname], bundle: true, format: 'esm', write: false, logLevel: 'silent'});
   let code = bundle.outputFiles[0].text.replace(/^export\s*\{[^}]*\};?\s*$/gm, '');
   const html = readFileSync(new URL('index.html', root), 'utf8').replace(/<script[^>]*><\/script>/, '');
-  const dom = new JSDOM(html, {url: 'https://crm.test/', runScripts: 'outside-only', pretendToBeVisual: true});
+  const dom = new JSDOM(html, {url, runScripts: 'outside-only', pretendToBeVisual: true});
   const w = dom.window;
   const errors = [];
   w.addEventListener('error', e => errors.push(String(e.error?.stack || e.message)));
@@ -28,6 +28,7 @@ export async function loadApp({seed, signedIn = true} = {}) {
   w.crypto.randomUUID = () => globalThis.crypto.randomUUID();
   w.fetch = async (url, init) => {
     const u = new URL(url, 'https://crm.test/');
+    if (api[u.pathname]) { const out = await api[u.pathname](init); return new w.Response(JSON.stringify(out.body), {status: out.status || 200}); }
     if (u.pathname === '/api/config') return new w.Response(JSON.stringify({url: 'https://db.test', key: 'pk_test'}), {status: 200});
     const res = await store.handle(u.href, init);
     return new w.Response(await res.text(), {status: res.status, headers: {'Content-Type': 'application/json'}});

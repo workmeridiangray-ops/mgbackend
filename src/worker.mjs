@@ -126,6 +126,88 @@ async function handleAutomation(request,env,path) {
   }
 }
 
+// ── Team access: invite people to the CRM and set their role ─────────────────
+const ROLES=new Set(['owner','admin','member']);
+const base=env=>env.SUPABASE_URL.replace(/\/+$/,'');
+const admin=env=>({apikey:env.SUPABASE_SERVICE_ROLE_KEY,Authorization:'Bearer '+env.SUPABASE_SERVICE_ROLE_KEY,'Content-Type':'application/json'});
+
+/** The signed-in caller and their CRM role, from the access token the screen already holds. */
+async function caller(request,env) {
+  const token=(request.headers.get('Authorization')||'').replace(/^Bearer\s+/i,'');
+  if (!token || token.length>4096) return null;
+  const who=await fetch(base(env)+'/auth/v1/user',{headers:{apikey:env.SUPABASE_PUBLISHABLE_KEY||env.SUPABASE_SERVICE_ROLE_KEY,Authorization:'Bearer '+token},signal:AbortSignal.timeout(8000)});
+  if (!who.ok) return null;
+  const user=await who.json();
+  const rows=await fetch(base(env)+'/rest/v1/crm_members?select=user_id,role&user_id=eq.'+encodeURIComponent(user.id),{headers:admin(env),signal:AbortSignal.timeout(8000)}).then(r=>r.ok?r.json():[]);
+  return rows[0]?{id:user.id,email:user.email,role:rows[0].role||'member'}:null;
+}
+
+async function members(env) {
+  return fetch(base(env)+'/rest/v1/crm_members?select=user_id,role',{headers:admin(env),signal:AbortSignal.timeout(8000)}).then(r=>r.ok?r.json():[]);
+}
+
+async function findUserByEmail(env,email) {
+  for (let page=1;page<=20;page++) {
+    const res=await fetch(base(env)+'/auth/v1/admin/users?page='+page+'&per_page=200',{headers:admin(env),signal:AbortSignal.timeout(8000)});
+    if (!res.ok) return null;
+    const {users=[]}=await res.json();
+    const hit=users.find(u=>String(u.email||'').toLowerCase()===email);
+    if (hit || users.length<200) return hit||null;
+  }
+  return null;
+}
+
+async function handleTeam(request,env,path) {
+  if (request.method!=='POST') return json({error:'Use POST'},405);
+  if (!env.SUPABASE_URL || !env.SUPABASE_SERVICE_ROLE_KEY) return json({error:'Team setup is incomplete'},503);
+  const me=await caller(request,env);
+  if (!me) return json({error:'Sign in again to manage the team.'},401);
+  if (!['owner','admin'].includes(me.role)) return json({error:'Only an owner or admin can manage team access.'},403);
+  try {
+    const body=await readJson(request,4096,'request');
+    const role=String(body.role||'member');
+    if (!ROLES.has(role)) throw new BadRequest('Choose owner, admin or member.');
+    if (role==='owner' && me.role!=='owner') return json({error:'Only an owner can make someone an owner.'},403);
+    if (path==='/api/team/invite') {
+      const email=String(body.email||'').trim().toLowerCase();
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length>254) throw new BadRequest('Enter a valid email address.');
+      let user=null;
+      const invited=await fetch(base(env)+'/auth/v1/invite?redirect_to='+encodeURIComponent(new URL(request.url).origin+'/'),{method:'POST',headers:admin(env),body:JSON.stringify({email}),signal:AbortSignal.timeout(10000)});
+      if (invited.ok) user=await invited.json();
+      else user=await findUserByEmail(env,email);
+      if (!user?.id) return json({error:'Supabase could not send the invite. Check the email settings in Supabase Auth.'},502);
+      const saved=await fetch(base(env)+'/rest/v1/crm_members?on_conflict=user_id',{method:'POST',headers:{...admin(env),Prefer:'resolution=merge-duplicates,return=representation'},
+        body:JSON.stringify({user_id:user.id,email,role,invited_at:new Date().toISOString(),invited_by:me.id}),signal:AbortSignal.timeout(8000)});
+      if (!saved.ok) return json({error:'The invite went out, but adding them to the CRM failed. Try again.'},502);
+      return json({ok:true,emailed:invited.ok,member:(await saved.json())[0]},201);
+    }
+    const target=String(body.user_id||'');
+    if (!/^[0-9a-f-]{36}$/i.test(target)) throw new BadRequest('Unknown team member.');
+    const all=await members(env);
+    const owners=all.filter(m=>m.role==='owner');
+    const current=all.find(m=>m.user_id===target);
+    if (!current) throw new BadRequest('Unknown team member.');
+    if (current.role==='owner' && me.role!=='owner') return json({error:'Only an owner can change another owner.'},403);
+    const lastOwner=current.role==='owner' && owners.length===1;
+    if (path==='/api/team/role') {
+      if (lastOwner && role!=='owner') throw new BadRequest('Keep at least one owner.');
+      const res=await fetch(base(env)+'/rest/v1/crm_members?user_id=eq.'+target,{method:'PATCH',headers:{...admin(env),Prefer:'return=representation'},body:JSON.stringify({role}),signal:AbortSignal.timeout(8000)});
+      if (!res.ok) return json({error:'Could not change the role.'},502);
+      return json({ok:true,member:(await res.json())[0]});
+    }
+    if (path==='/api/team/remove') {
+      if (target===me.id) throw new BadRequest('You cannot remove yourself.');
+      if (lastOwner) throw new BadRequest('Keep at least one owner.');
+      const res=await fetch(base(env)+'/rest/v1/crm_members?user_id=eq.'+target,{method:'DELETE',headers:admin(env),signal:AbortSignal.timeout(8000)});
+      if (!res.ok) return json({error:'Could not remove access.'},502);
+      return json({ok:true});
+    }
+    return json({error:'Unknown route'},404);
+  } catch(error) {
+    return error instanceof BadRequest?json({error:error.message},400):json({error:'Team service temporarily unavailable'},503);
+  }
+}
+
 export default {
   async fetch(request,env) {
     const path=new URL(request.url).pathname;
@@ -134,6 +216,7 @@ export default {
       return json({url:env.SUPABASE_URL,key:env.SUPABASE_PUBLISHABLE_KEY});
     }
     if (path==='/api/events' || path==='/api/brief') return handleAutomation(request,env,path);
+    if (path.startsWith('/api/team/')) return handleTeam(request,env,path);
     if (path!=='/api/quote') return path.startsWith('/api/')?json({error:'Unknown route'},404):env.ASSETS.fetch(request);
     if (request.method!=='POST') return json({error:'Use POST'},405);
     if (!await sameSecret(request.headers.get('X-Intake-Token'),env.INTAKE_TOKEN)) return json({error:'Unauthorized'},401);

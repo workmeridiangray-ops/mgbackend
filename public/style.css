@@ -900,3 +900,9 @@ input,select,textarea{color:var(--ink);border-color:#dedede}
 .reminder button { background:transparent; color:#fff; border:1px solid rgba(255,255,255,.35); border-radius:6px; padding:3px 9px; cursor:pointer; }
 #alerts[aria-pressed=true] { color:var(--blue); }
 @media print { .reminder-stack { display:none; } }
+.link-button { background:none; border:0; color:var(--blue); padding:6px 0; cursor:pointer; text-align:left; }
+#set-password { display:grid; gap:12px; }
+#set-password[hidden] { display:none; }
+.team-access { grid-column:1/-1; margin-bottom:16px; }
+.team-invite { display:flex; gap:8px; flex-wrap:wrap; margin-top:12px; }
+.team-invite input { flex:1 1 220px; }
