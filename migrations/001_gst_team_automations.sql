@@ -1,4 +1,4 @@
--- 001 · GST invoices, company details, TDS, team roles, and automations that create tasks.
+-- 001 · GST invoices, company details, TDS, team roles, and "Lead won" automations.
 -- Run once in the Supabase SQL editor before deploying this version of the CRM.
 -- Every step checks what is already there, so running it a second time changes nothing.
 
@@ -88,57 +88,64 @@ create policy crm_settings_write on public.crm_settings for all to authenticated
   using (public.crm_role() in ('owner', 'admin')) with check (public.crm_role() in ('owner', 'admin'));
 grant select, insert, update on public.crm_settings to authenticated;
 
--- ── Automations: each enabled rule creates a follow-up task when its event happens ──
-create or replace function public.crm_fire_rules(p_event text, p_ref uuid, p_title text, p_lead uuid, p_project uuid)
-returns void language plpgsql security definer set search_path = public as $$
-declare
-  r record;
-  today date := (now() at time zone 'Asia/Kolkata')::date;
-begin
-  for r in select * from public.crm_rules where enabled and event = p_event loop
-    insert into public.crm_tasks (title, lead_id, project_id, due_on, done, priority, task_type, source_id)
-    select left(r.action || coalesce(' · ' || p_title, ''), 200), p_lead, p_project, today + coalesce(r.delay_days, 0)::int,
-           false, 'Medium', 'Automation', 'rule:' || r.id || ':' || p_ref
-    where not exists (select 1 from public.crm_tasks t where t.source_id = 'rule:' || r.id || ':' || p_ref);
-  end loop;
-exception when others then
-  -- An automation must never stop the save that triggered it.
-  raise warning 'crm automation % skipped: %', p_event, sqlerrm;
-end $$;
+-- ── Keep a copy of the database functions this file replaces, for rollback ─────
+create table if not exists public.crm_migration_backup (
+  migration text not null, name text not null, definition text not null, saved_at timestamptz not null default now(),
+  primary key (migration, name)
+);
+insert into public.crm_migration_backup (migration, name, definition)
+select '001', p.proname, pg_get_functiondef(p.oid)
+from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+where n.nspname = 'public' and p.proname in ('crm_check_payment', 'crm_run_rule')
+on conflict (migration, name) do nothing;
+alter table public.crm_migration_backup enable row level security;
 
-create or replace function public.crm_rules_on_change() returns trigger
-language plpgsql security definer set search_path = public as $$
+-- ── Payments may not exceed the invoice total including GST; TDS counts as settled ──
+create or replace function public.crm_check_payment() returns trigger
+language plpgsql set search_path to '' as $function$
+declare invoice public.crm_bills; paid numeric; taxable numeric; invoice_total numeric;
 begin
-  if tg_table_name = 'crm_projects' then
-    if tg_op = 'INSERT' then perform public.crm_fire_rules('Project created', new.id, new.title, null, new.id); end if;
-    if new.status = 'Delivered' and (tg_op = 'INSERT' or old.status is distinct from 'Delivered') then
-      perform public.crm_fire_rules('Project delivered', new.id, new.title, null, new.id);
-    end if;
-  elsif tg_table_name = 'crm_designs' then
-    if new.approved_at is not null and (tg_op = 'INSERT' or old.approved_at is null) then
-      perform public.crm_fire_rules('Design approved', new.id, new.title, null, new.project_id);
-    end if;
-  elsif tg_table_name = 'crm_jobs' then
-    if new.status = 'Dispatched' and (tg_op = 'INSERT' or old.status is distinct from 'Dispatched') then
-      perform public.crm_fire_rules('Job dispatched', new.id, new.title, null, new.project_id);
-    end if;
-  elsif tg_table_name = 'crm_opportunities' then
-    if new.stage = 'Won' and (tg_op = 'INSERT' or old.stage is distinct from 'Won') then
-      perform public.crm_fire_rules('Opportunity won', new.id, new.title, new.lead_id, null);
-    end if;
-  elsif tg_table_name = 'crm_leads' then
-    if new.stage = 'Won' and (tg_op = 'INSERT' or old.stage is distinct from 'Won') then
-      perform public.crm_fire_rules('Lead won', new.id, new.title, new.id, null);
-    end if;
+  if tg_table_name = 'crm_payments' then
+    select * into invoice from public.crm_bills where id = new.bill_id for update;
+    if invoice.kind is distinct from 'Invoice' then raise exception 'Invoice required'; end if;
+    select coalesce(sum(amount + coalesce(tds, 0)), 0) + new.amount + coalesce(new.tds, 0) into paid
+      from public.crm_payments where bill_id = invoice.id and id <> new.id;
+  else
+    invoice := new;
+    select coalesce(sum(amount + coalesce(tds, 0)), 0) into paid from public.crm_payments where bill_id = new.id;
+    if paid > 0 and (new.kind <> 'Invoice' or new.company_id <> old.company_id) then raise exception 'Payments already recorded'; end if;
   end if;
+  taxable := round(invoice.quantity * invoice.rate, 2);
+  invoice_total := taxable + round(taxable * coalesce(invoice.gst_rate, 0) / 100, 2);
+  if paid > invoice_total then raise exception 'Payment exceeds invoice'; end if;
   return new;
-end $$;
+end $function$;
 
-do $$ declare t text; begin
-  foreach t in array array['crm_projects', 'crm_designs', 'crm_jobs', 'crm_opportunities', 'crm_leads'] loop
-    execute format('drop trigger if exists crm_rules_on_change on public.%I', t);
-    execute format('create trigger crm_rules_on_change after insert or update on public.%I for each row execute function public.crm_rules_on_change()', t);
-  end loop;
-end $$;
+-- ── Automations: the existing rules engine, plus "Lead won", the project link, and no repeats ──
+create or replace function public.crm_run_rule() returns trigger
+language plpgsql set search_path to '' as $function$
+declare event_name text; prior jsonb := to_jsonb(old); item jsonb := to_jsonb(new);
+begin
+  if tg_table_name = 'crm_projects' and tg_op = 'INSERT' then event_name := 'Project created';
+  elsif tg_table_name = 'crm_opportunities' and item->>'stage' = 'Won' and prior->>'stage' is distinct from 'Won' then event_name := 'Opportunity won';
+  elsif tg_table_name = 'crm_leads' and item->>'stage' = 'Won' and prior->>'stage' is distinct from 'Won' then event_name := 'Lead won';
+  elsif prior->>'status' is distinct from item->>'status' then
+    event_name := case tg_table_name || (item->>'status')
+      when 'crm_designsApproved' then 'Design approved' when 'crm_jobsDispatched' then 'Job dispatched'
+      when 'crm_projectsDelivered' then 'Project delivered' end;
+  end if;
+  if event_name is null then return new; end if;
+  insert into public.crm_tasks (title, lead_id, project_id, due_on, task_type, source_id)
+  select left(r.action || ' · ' || new.title, 200),
+         case when tg_table_name = 'crm_leads' then new.id else (item->>'lead_id')::uuid end,
+         case when tg_table_name = 'crm_projects' then new.id else (item->>'project_id')::uuid end,
+         (now() at time zone 'Asia/Kolkata')::date + r.delay_days, 'Automation', 'rule:' || r.id || ':' || new.id
+  from public.crm_rules r
+  where r.enabled and r.event = event_name
+    and not exists (select 1 from public.crm_tasks t where t.source_id = 'rule:' || r.id || ':' || new.id);
+  return new;
+end $function$;
+drop trigger if exists lead_rules on public.crm_leads;
+create trigger lead_rules after insert or update on public.crm_leads for each row execute function public.crm_run_rule();
 
 commit;
