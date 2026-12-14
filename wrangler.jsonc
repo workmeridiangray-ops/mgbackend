@@ -1,0 +1,11 @@
+// Recovered config for the staging CRM Worker. Values that were not visible
+// (compatibility date, flags) are best guesses: check before deploying.
+{
+  "name": "meridian-gray-crm-staging",
+  "main": "src/worker.mjs",
+  "compatibility_date": "2025-12-01",
+  "assets": { "directory": "./public", "binding": "ASSETS" }
+  // Plain vars: SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY
+  // Secrets (set with `wrangler secret put`, never commit):
+  //   SUPABASE_SERVICE_ROLE_KEY, INTAKE_TOKEN, AUTOMATION_TOKEN
+}
