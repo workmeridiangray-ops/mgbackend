@@ -894,3 +894,9 @@ input,select,textarea{color:var(--ink);border-color:#dedede}
 .report-panel td:has(.report-bar) { width:28%; }
 .import-map { margin-top:6px; }
 .import-preview ul { margin:4px 0 0 18px; }
+.reminder-stack { position:fixed; right:16px; bottom:16px; display:grid; gap:8px; z-index:50; max-width:min(380px,92vw); }
+.reminder { display:flex; align-items:center; gap:10px; background:#182235; color:#fff; padding:10px 12px; border-radius:8px; box-shadow:0 6px 24px rgba(0,0,0,.18); }
+.reminder span { flex:1; }
+.reminder button { background:transparent; color:#fff; border:1px solid rgba(255,255,255,.35); border-radius:6px; padding:3px 9px; cursor:pointer; }
+#alerts[aria-pressed=true] { color:var(--blue); }
+@media print { .reminder-stack { display:none; } }

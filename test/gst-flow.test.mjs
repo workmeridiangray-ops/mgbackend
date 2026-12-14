@@ -50,3 +50,4 @@ const post = store.calls.findLast(c => c.method === 'POST' && c.path === '/rest/
 assert.equal(post.body.tds, '600');
 assert.deepEqual(errors, []);
 console.log('gst flow ok');
+process.exit(0);

@@ -51,3 +51,4 @@ assert.deepEqual(app.errors, []);
 doc.querySelector('[data-screen="bills"]').click(); await app.settle();
 assert.equal(doc.getElementById('import').hidden, true);
 console.log('importer ok');
+process.exit(0);

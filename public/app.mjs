@@ -2,6 +2,7 @@ import {rankTasks,focusBoard,PROGRESS} from './focus.mjs';
 import {createWorkspace} from './workspace.mjs';
 import {renderReports} from './reports.mjs';
 import {openImport} from './importer.mjs';
+import {startReminders} from './reminders.mjs';
 import {GST_RATES,STATES,gstBreakdown,rupeesInWords,validGstin,stateCode} from './gst.mjs';
 const $ = id => document.getElementById(id);
 const node = (tag,text,cls) => {
@@ -1134,7 +1135,12 @@ async function enter() {
   $('login').hidden=true;
   $('workspace').hidden=false;
   render();
+  reminders??=startReminders({$,node,getData:()=>data,today:()=>today(),onOpen:item=>{
+    if(item.key==='tasks'){taskTab='Due today and overdue';setScreen('tasks');}
+    else edit(item.key,item.row);
+  }});
 }
+let reminders;
 async function refresh() {
   const entries=await Promise.all([...Object.keys(fields).filter(key=>key!=="settings"),"updates"].map(async key=>{
     const records=[];
@@ -1427,6 +1433,7 @@ function render() {
     const item=node('article');item.append(node('strong',count),node('span',title));return item;
   }));
   renderRows();
+  reminders?.tick();
 }
 let leadPage=0;
 function renderRows() {
