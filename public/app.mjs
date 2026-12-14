@@ -964,7 +964,29 @@ function renderHome(){
   $('records').replaceChildren(home);
 }
 
-async function supa(path,{method='GET',body,token=session?.access_token,range}={}) {
+let refreshing=null;
+async function renewSession(){
+  // Supabase access tokens last about an hour. Swap the refresh token for a new pair
+  // instead of throwing the person back to the sign-in screen mid-task.
+  if(!session?.refresh_token) return false;
+  refreshing??=(async()=>{
+    try{
+      const res=await fetch(configuration.url.replace(/\/$/,'')+'/auth/v1/token?grant_type=refresh_token',{method:'POST',
+        headers:{apikey:configuration.key,'Content-Type':'application/json'},body:JSON.stringify({refresh_token:session.refresh_token}),cache:'no-store'});
+      if(!res.ok) return false;
+      const next=await res.json();
+      if(!next?.access_token) return false;
+      session=next;sessionStorage.setItem('mg-session',JSON.stringify(session));
+      return true;
+    }catch{return false;}
+    finally{setTimeout(()=>{refreshing=null;},0);}
+  })();
+  return refreshing;
+}
+async function supa(path,{method='GET',body,token=session?.access_token,range}={},retried=false) {
+  if(token&&token===session?.access_token&&session.expires_at&&session.expires_at*1000-Date.now()<60000&&!path.startsWith('/auth')){
+    if(await renewSession()) token=session.access_token;
+  }
   const headers={apikey:configuration.key,'Content-Type':'application/json'};
   if(token) headers.Authorization='Bearer '+token;
   if(method==='POST'||method==='PATCH') headers.Prefer='return=representation';
@@ -972,6 +994,7 @@ async function supa(path,{method='GET',body,token=session?.access_token,range}={
   const res=await fetch(configuration.url.replace(/\/$/,'')+path,{method,headers,body:body===undefined?undefined:JSON.stringify(body),cache:'no-store'});
   const result=await res.json().catch(()=>null);
   if(!res.ok) {
+    if(res.status===401 && token && !retried && !path.startsWith('/auth') && await renewSession()) return supa(path,{method,body,token:session.access_token,range},true);
     if(res.status===401 && token) showLogin('Your session expired. Sign in again.');
     throw new Error(path.startsWith('/auth')?'Sign-in failed. Check your email and password.':res.status===403?'Your account does not have access.':'Could not complete the database request.');
   }
