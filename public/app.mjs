@@ -1,5 +1,6 @@
 import {rankTasks,focusBoard,PROGRESS} from './focus.mjs';
 import {createWorkspace} from './workspace.mjs';
+import {GST_RATES,STATES,gstBreakdown,rupeesInWords,validGstin,stateCode} from './gst.mjs';
 const $ = id => document.getElementById(id);
 const node = (tag,text,cls) => {
   const el=document.createElement(tag);
@@ -20,7 +21,7 @@ const navigation={
   Communications:{emails:'Mail',meetings:'Meetings',calls:'Calls',notes:'Notes'},
   Delivery:{projects:'Projects',designs:'Design Studio',jobs:'Production',books:'Publishing'},
   Finance:{bills:'Bills & quotes',payments:'Payments',costs:'Expenses'},
-  Administration:{rules:'Automations',team:'Team'},
+  Administration:{rules:'Automations',team:'Team',settings:'Company settings'},
   Support:{cases:'Cases',articles:'Knowledge Base'},
 };
 const titles=Object.assign({},quickNavigation,...Object.values(navigation),{pages:'Pages',sheets:'Databases',db_rows:'Database rows',ws:'Pages'});
@@ -87,10 +88,27 @@ for(const [key,[name,...spec]] of Object.entries(business)){
 }
 fields.designs.push(['approved_by','Client approver'],['artwork_sha256','Artwork SHA-256']);
 fields.jobs.push(['proof_id','Approved artwork revision','approvedProofs']);
+Object.assign(choices,{gstRates:GST_RATES,states:STATES.map(([,name])=>name),memberRoles:['owner','admin','member']});
+// Company details used on invoices and quotes. Lives in crm_settings (one row), added by migration 001.
+label.settings='Company details';
+const settingsFields=[['legal_name','Legal name','text',true],['trade_name','Trade name'],['address','Registered address','textarea'],
+  ['state','State','states',true],['gstin','GSTIN'],['pan','PAN'],['email','Billing email','email'],['phone','Phone','tel'],
+  ['bank_name','Bank name'],['account_name','Account holder name'],['account_number','Account number'],['ifsc','IFSC'],['upi_id','UPI ID'],
+  ['invoice_prefix','Invoice number prefix'],['quote_prefix','Quotation number prefix'],['default_gst_rate','Default GST %','gstRates'],
+  ['default_sac','Default SAC code'],['invoice_terms','Default terms on invoices','textarea']];
+// Fields that need migration 001. They are only shown once the database has them, so this screen works before and after it.
+const schemaV2Fields={
+  companies:[['gstin','GSTIN'],['state','State','states'],['billing_address','Billing address','textarea']],
+  bills:[['gst_rate','GST %','gstRates'],['sac','SAC / HSN code'],['place_of_supply','Place of supply (if not the client\'s state)','states']],
+  payments:[['tds','TDS deducted (INR)','number']],
+};
+let schemaV2=false;
+const companySettings=()=>data.settings?.[0]||{};
 const money=paise=>new Intl.NumberFormat('en-IN',{style:'currency',currency:'INR'}).format(paise/100);
 const cents=value=>Math.round(Number(value)*100);
-const total=bill=>Math.round(cents(bill.quantity)*cents(bill.rate)/100);
-const received=id=>data.payments.filter(item=>item.bill_id===id).reduce((sum,item)=>sum+cents(item.amount),0);
+const taxable=bill=>Math.round(cents(bill.quantity)*cents(bill.rate)/100);
+const total=bill=>{const value=taxable(bill);return value+Math.round(value*Number(bill.gst_rate||0)/100);};
+const received=id=>data.payments.filter(item=>item.bill_id===id).reduce((sum,item)=>sum+cents(item.amount)+cents(item.tds||0),0);
 const balance=bill=>total(bill)-received(bill.id);
 function businessColumns(key){
   const columns=fields[key].filter(([,caption,type])=>!['textarea','url'].includes(type)).map(([property,caption,type])=>
@@ -127,20 +145,68 @@ function businessHome(container){
 function documentView(key,row){
   const bill=key==='payments'?lookup('bills',row.bill_id):row;
   if(!bill) return;
-  const paper=node('article',undefined,'paper');
-  paper.append(node('h2','Meridian Gray.'),node('h3',(key==='payments'?'Payment receipt':bill.kind)+' · '+row.title));
+  const seller=companySettings();
   const client=lookup('companies',bill.company_id);
-  paper.append(node('p',[client?.name,client?.city,client?.country].filter(Boolean).join(' · ')));
-  paper.append(node('p','Issued '+row.issued+(row.due_on?'   /   Due '+row.due_on:'')));
+  const gst=gstBreakdown({gst_rate:bill.gst_rate,quantity:bill.quantity,rate:bill.rate,place_of_supply:bill.place_of_supply},seller.state||seller.gstin,client?.state||client?.gstin);
+  const paper=node('article',undefined,'paper invoice');
+  const head=node('header',undefined,'invoice-head');
+  const from=node('div');
+  from.append(node('h2',seller.legal_name||'Meridian Gray.'));
+  if(seller.trade_name&&seller.trade_name!==seller.legal_name) from.append(node('p',seller.trade_name));
+  for(const line of [seller.address,[seller.state,seller.gstin&&'GSTIN '+seller.gstin].filter(Boolean).join(' · '),seller.pan&&'PAN '+seller.pan,[seller.email,seller.phone].filter(Boolean).join(' · ')]) if(line) from.append(node('p',line,'small'));
+  const docName=key==='payments'?'Payment receipt':bill.kind==='Invoice'?(seller.gstin&&Number(bill.gst_rate)>0?'Tax invoice':'Invoice'):bill.kind==='Pro forma'?'Pro forma invoice':bill.kind;
+  const meta=node('div',undefined,'invoice-meta');
+  meta.append(node('h3',docName),node('p',(key==='payments'?'Receipt ':'No. ')+row.title));
+  meta.append(node('p','Date '+row.issued));
+  if(key!=='payments'&&bill.due_on) meta.append(node('p',(bill.kind==='Quotation'?'Valid until ':'Due ')+bill.due_on));
+  if(key!=='payments'&&gst.placeOfSupply) meta.append(node('p','Place of supply '+(STATES.find(([c])=>c===gst.placeOfSupply)?.[1]||'')+' ('+gst.placeOfSupply+')'));
+  head.append(from,meta);
+  paper.append(head);
+  const to=node('section',undefined,'invoice-to');
+  to.append(node('strong',key==='payments'?'Received from':'Bill to'),node('p',client?.name||'—'));
+  for(const line of [client?.billing_address,[client?.city,client?.state,client?.country].filter(Boolean).join(', '),client?.gstin&&'GSTIN '+client.gstin]) if(line) to.append(node('p',line,'small'));
+  paper.append(to);
   if(key==='payments'){
-    paper.append(node('p','Invoice '+bill.title),node('p',[row.method,row.reference].filter(Boolean).join(' · ')),node('h2','Received '+money(cents(row.amount))));
+    const tds=cents(row.tds||0);
+    paper.append(node('p','Against '+bill.kind.toLowerCase()+' '+bill.title+' dated '+bill.issued));
+    paper.append(node('p',[row.method,row.reference].filter(Boolean).join(' · ')));
+    paper.append(node('h2','Received '+money(cents(row.amount))));
+    if(tds) paper.append(node('p','TDS deducted '+money(tds)+' · settled '+money(cents(row.amount)+tds)));
+    paper.append(node('p',rupeesInWords(cents(row.amount)),'small'));
   }else{
-    for(const item of bill.line_items||[]) paper.append(node('p',item.description+' · '+item.qty+' × '+money(cents(item.rate))));
-    paper.append(node('p',bill.body),node('p',bill.line_items?.length?'':bill.quantity+' × '+money(cents(bill.rate))),node('h2','Total '+money(total(bill))));
-    if(bill.kind==='Invoice') paper.append(node('p','Paid '+money(received(bill.id))+'   /   Balance '+money(balance(bill))));
-    if(bill.terms) paper.append(node('p',bill.terms));
+    const table=node('table',undefined,'invoice-lines');
+    const headRow=table.createTHead().insertRow();
+    for(const name of ['#','Description','SAC/HSN','Qty','Rate','Amount']) headRow.append(node('th',name));
+    const body=table.createTBody();
+    const lines=bill.line_items?.length?bill.line_items:[{description:bill.body,qty:bill.quantity,rate:bill.rate}];
+    lines.forEach((item,index)=>{
+      const tr=body.insertRow();
+      for(const value of [index+1,item.description,item.hsn||bill.sac||'',item.qty,money(cents(item.rate)),money(Math.round(Number(item.qty)*cents(item.rate)))]) tr.append(node('td',String(value??'')));
+    });
+    paper.append(table);
+    if(bill.line_items?.length&&bill.body) paper.append(node('p',bill.body,'small'));
+    const sums=node('dl',undefined,'invoice-totals');
+    const add=(caption,value,cls)=>{const dt=node('dt',caption),dd=node('dd',money(value));if(cls){dt.className=cls;dd.className=cls;}sums.append(dt,dd);};
+    add('Taxable value',gst.taxable);
+    if(gst.rate>0){
+      if(gst.inter) add('IGST @ '+gst.rate+'%',gst.igst);
+      else{add('CGST @ '+gst.rate/2+'%',gst.cgst);add('SGST @ '+gst.rate/2+'%',gst.sgst);}
+    }
+    add('Total',total(bill),'grand');
+    if(bill.kind==='Invoice'){add('Received',received(bill.id));add('Balance due',balance(bill),'grand');}
+    paper.append(sums,node('p',rupeesInWords(total(bill)),'small'));
+    if(gst.rate>0&&!gst.stateKnown) paper.append(node('p','Add your state in Company settings and the client\'s state or GSTIN so CGST/SGST or IGST is shown correctly.','warning'));
+    if(bill.kind!=='Vendor bill'&&(seller.account_number||seller.upi_id)){
+      const bank=node('section',undefined,'invoice-bank');
+      bank.append(node('strong','Payment details'));
+      for(const line of [seller.account_name&&'Account name '+seller.account_name,seller.bank_name&&'Bank '+seller.bank_name,seller.account_number&&'Account no. '+seller.account_number,seller.ifsc&&'IFSC '+seller.ifsc,seller.upi_id&&'UPI '+seller.upi_id]) if(line) bank.append(node('p',line,'small'));
+      paper.append(bank);
+    }
+    if(bill.terms) paper.append(node('p',bill.terms,'small'));
   }
-  paper.append(node('small',isDemo?'Illustrative sample · Fictional transactions':'Internal document · INR'));
+  const sign=node('p','For '+(seller.legal_name||'Meridian Gray')+'\n\n\nAuthorised signatory','signature');
+  paper.append(sign);
+  paper.append(node('small',isDemo?'Illustrative sample · Fictional transactions':'Computer generated document'));
   const print=node('button','Print saved copy');
   print.onclick=()=>window.print();
   $('related').hidden=false;
@@ -167,7 +233,7 @@ function documentView(key,row){
         }
         $('record-dialog').close();edit('jobs',job);
       }catch(e){$('form-message').textContent=e.message;}
-    }),action('Create invoice from quote',()=>{const {id,...copy}=bill;$('record-dialog').close();edit('bills',{...copy,source_quote_id:id,title:'',kind:'Invoice'});}));
+    }),action('Create invoice from quote',()=>{const {id,...copy}=bill;$('record-dialog').close();edit('bills',{...copy,source_quote_id:id,title:nextDocumentNumber('Invoice'),kind:'Invoice',issued:today(),due_on:null});}));
   }
   if(key==='bills'&&bill.kind==='Invoice'&&balance(bill)>0){
     const pay=node('button','Record payment');
@@ -175,7 +241,29 @@ function documentView(key,row){
     $('related').append(pay);
   }
 }
+function nextDocumentNumber(kind){
+  const settings=companySettings();
+  const prefix={Invoice:settings.invoice_prefix||'MG-INV-',Quotation:settings.quote_prefix||'MG-Q-','Pro forma':'MG-PI-'}[kind];
+  if(!prefix) return '';
+  let highest=0;
+  for(const bill of data.bills||[]){
+    if(!String(bill.title||'').startsWith(prefix)) continue;
+    const number=Number(String(bill.title).slice(prefix.length).replace(/\D.*$/,''));
+    if(Number.isSafeInteger(number)&&number>highest) highest=number;
+  }
+  return prefix+String(highest+1).padStart(3,'0');
+}
 function validateBusiness(key,row,values){
+  for(const name of ['gstin','pan','ifsc']) if(typeof values[name]==='string') values[name]=values[name].toUpperCase().replace(/\s+/g,'');
+  if((key==='companies'||key==='settings')&&values.gstin){
+    if(!validGstin(values.gstin)) throw Error('That GSTIN does not look right. Check the 15 characters.');
+    const fromGstin=STATES.find(([code])=>code===values.gstin.slice(0,2))?.[1];
+    if(!values.state) values.state=fromGstin;
+    else if(fromGstin&&stateCode(values.state)!==values.gstin.slice(0,2)) throw Error('The GSTIN belongs to '+fromGstin+', not '+values.state+'.');
+  }
+  if(key==='settings'&&values.pan&&!/^[A-Z]{5}\d{4}[A-Z]$/.test(values.pan)) throw Error('PAN should look like ABCDE1234F.');
+  if(key==='settings'&&values.ifsc&&!/^[A-Z]{4}0[A-Z0-9]{6}$/.test(values.ifsc)) throw Error('IFSC should look like HDFC0001234.');
+  if(key==='payments'&&values.tds!=null&&values.tds!==''&&!(Number(values.tds)>=0)) throw Error('TDS must be zero or more.');
   if(key==='bills'){
     if(!Number.isSafeInteger(total(values))||total(values)<=0) throw Error('Enter a positive document total.');
     if(data.bills.some(item=>item.title===values.title&&item.id!==row.id)) throw Error('Document number already exists.');
@@ -184,7 +272,8 @@ function validateBusiness(key,row,values){
   if(key==='payments'){
     const bill=lookup('bills',values.bill_id);
     const available=balance(bill)+(row.bill_id===bill.id?cents(row.amount):0);
-    if(bill.kind!=='Invoice'||cents(values.amount)<=0||cents(values.amount)>available) throw Error('Enter a positive amount within the outstanding balance.');
+    const available2=available+(row.bill_id===bill.id?cents(row.tds||0):0);
+    if(bill.kind!=='Invoice'||cents(values.amount)<=0||cents(values.amount)+cents(values.tds||0)>available2) throw Error('Enter a positive amount within the outstanding balance.');
   }
   if(key==='pages'){
     let id=values.parent_id;
@@ -212,7 +301,7 @@ const ws=createWorkspace({
   crmSearch:q=>{
     const out=[];
     for(const [key,records] of Object.entries(data)){
-      if(['updates','api_events','pages','db_rows','sheets'].includes(key)||!Array.isArray(records)) continue;
+      if(['updates','api_events','pages','db_rows','sheets','settings'].includes(key)||!Array.isArray(records)) continue;
       for(const row of records){
         const text=row.name||row.title||String(row.body||'').slice(0,80);
         if(!text||!Object.values(row).some(v=>String(v??'').toLowerCase().includes(q))) continue;
@@ -795,6 +884,25 @@ document.addEventListener('keydown',e=>{
   else return;
   e.preventDefault();
 });
+function renderSettings(){
+  const host=$('records');host.replaceChildren();
+  if(!schemaV2){
+    host.append(node('p','Company details, GST invoices and TDS need the database update in migrations/001_gst_team_automations.sql. Once it is applied, this screen fills in.','empty'));
+    return;
+  }
+  const s=companySettings();
+  const card=node('section',undefined,'home-panel settings-card');
+  card.append(node('h2',s.legal_name||'Add your company details'));
+  const rows=[['Trade name',s.trade_name],['Address',s.address],['State',s.state],['GSTIN',s.gstin],['PAN',s.pan],['Billing email',s.email],['Phone',s.phone],
+    ['Bank',[s.bank_name,s.account_name].filter(Boolean).join(' · ')],['Account',s.account_number?'•••• '+String(s.account_number).slice(-4):''],['IFSC',s.ifsc],['UPI',s.upi_id],
+    ['Invoice prefix',s.invoice_prefix],['Quotation prefix',s.quote_prefix],['Default GST',s.default_gst_rate!=null&&s.default_gst_rate!==''?s.default_gst_rate+'%':''],['Default SAC',s.default_sac]];
+  const list=node('dl',undefined,'settings-list');
+  for(const [caption,value] of rows){list.append(node('dt',caption),node('dd',value||'—'));}
+  card.append(list);
+  const missing=[!s.legal_name&&'legal name',!s.state&&'state',!s.gstin&&'GSTIN',!s.account_number&&!s.upi_id&&'bank or UPI details'].filter(Boolean);
+  if(missing.length) card.append(node('p','Invoices still need: '+missing.join(', ')+'.','subtle'));
+  host.append(card);
+}
 function renderOverview() {
   const overview=node('div',undefined,'home-grid');
   const pipeline=node('section',undefined,'home-panel');
@@ -1026,7 +1134,7 @@ async function enter() {
   render();
 }
 async function refresh() {
-  const entries=await Promise.all([...Object.keys(fields),"updates"].map(async key=>{
+  const entries=await Promise.all([...Object.keys(fields).filter(key=>key!=="settings"),"updates"].map(async key=>{
     const records=[];
     while(true) {
       const segment=await supa('/rest/v1/crm_'+key+'?select=*&order=created_at.desc,id.asc&offset='+records.length+'&limit=200');
@@ -1043,6 +1151,16 @@ async function refresh() {
   }
   data.db_rows=rows;
   data.api_events=await supa('/rest/v1/crm_api_events?select=source,type,event_id,received_at&order=received_at.desc&limit=12').catch(()=>[]);
+  const settings=await supa('/rest/v1/crm_settings?select=*&limit=1').catch(()=>null);
+  data.settings=settings||[];
+  if(settings&&!schemaV2){
+    schemaV2=true;
+    fields.settings=settingsFields;
+    for(const [key,extra] of Object.entries(schemaV2Fields)){
+      const known=new Set(fields[key].map(([name])=>name));
+      fields[key].push(...extra.filter(([name])=>!known.has(name)));
+    }
+  }
 }
 function selectOptions(element,items,empty) {
   element.replaceChildren();
@@ -1196,7 +1314,7 @@ function showMatches(query,onlyDue=false) {
   hits.hidden=!query&&!onlyDue;
   if(hits.hidden) return;
   for(const [key,records] of Object.entries(data)) {
-    if(['updates','api_events','pages','db_rows','sheets'].includes(key)||!Array.isArray(records)) continue;
+    if(['updates','api_events','pages','db_rows','sheets','settings'].includes(key)||!Array.isArray(records)) continue;
     for(const row of records) {
       const matches=onlyDue
         ? key==='tasks'&&!row.done&&row.due_on&&row.due_on<=today()
@@ -1260,13 +1378,19 @@ function render() {
   if(screen==='library') tabs(['Recent','Meeting notes','Documents & SOPs','Databases','Automations'],libraryTab,value=>libraryTab=value);
   if(screen==='meetings') tabs(['Upcoming','All meetings','Meeting notes'],meetingTab,value=>meetingTab=value);
   $('export').hidden=screen==='library'||(screen==='meetings'&&meetingTab==='Meeting notes');
-  const special=screen==='ws'||screen==='focus'||screen==='hub'||screen==='day'||screen==='home'||screen==='overview'||screen==='calendar';
+  const special=screen==='ws'||screen==='focus'||screen==='hub'||screen==='day'||screen==='home'||screen==='overview'||screen==='calendar'||screen==='settings'||screen==='reports';
   $('toolbar').hidden=special;
   $('metrics').hidden=screen!=='leads'&&screen!=='overview';
+  $('export').hidden=$('export').hidden||screen==='settings';
   const createKey=screen==='ws'?'pages':screen==='focus'||screen==='hub'?'tasks':screen==='library'?'pages':screen==='day'?'tasks':screen==='home'||screen==='overview'?'leads':screen==='calendar'?'meetings':screen;
   $('create').hidden=screen==='home';
   $('create').textContent=screen==='emails'?'Compose draft':'New '+label[createKey].toLowerCase();
   $('create').onclick=()=>edit(createKey,screen==='day'?{due_on:selectedDay}:{});
+  if(screen==='settings'){
+    $('create').hidden=!schemaV2;
+    $('create').textContent='Edit company details';
+    $('create').onclick=()=>edit('settings',companySettings());
+  }
   if(screen==='meetings'&&meetingTab==='Meeting notes'){
     $('create').textContent='New meeting note';
     $('create').onclick=()=>meetingNote();
@@ -1326,6 +1450,7 @@ function renderRows() {
   if(screen==='home') return renderHome();
   if(screen==='overview') return renderOverview();
   if(screen==='calendar') return renderCalendar();
+  if(screen==='settings') return renderSettings();
   const matches=rows();
   leadPage=Math.min(leadPage,Math.max(0,Math.ceil(matches.length/50)-1));
   const current=screen==='leads'?matches.slice(leadPage*50,leadPage*50+50):matches;
@@ -1426,6 +1551,11 @@ function edit(key,row={}) {
     funnel:activeFilter||'triage',stage:key==='opportunities'?'Qualified':'New',currency:'INR',due_on:today(),
     folder:'Drafts',starts_at:today()+'T09:00',direction:'Outbound',priority:key==='tasks'?'Medium':'Normal',
     status:{cases:'Open',articles:'Draft',meetings:'Scheduled',calls:'Scheduled'}[key],
+    gst_rate:key==='bills'?String(companySettings().default_gst_rate??'18'):undefined,
+    sac:key==='bills'?companySettings().default_sac||undefined:undefined,
+    terms:key==='bills'?companySettings().invoice_terms||undefined:undefined,
+    title:key==='bills'&&!row.id?nextDocumentNumber(row.kind||'Quotation'):undefined,
+    default_gst_rate:key==='settings'?'18':undefined,
   };
   $('save').disabled=false;
   $('save').textContent=key==='emails'?'Save email record':'Save record';
@@ -1455,6 +1585,11 @@ function edit(key,row={}) {
     if(type==='checkbox') input.checked=Boolean(row[name]??defaults[name]);
     else input.value=key==='tasks'&&name==='due_on'&&row.id&&!row.due_on?'':row[name]??defaults[name]??'';
     field.append(input);$('fields').append(field);inputs.push(input);
+  }
+  if(key==='bills'&&!row.id){
+    const kindInput=inputs.find(x=>x.name==='kind'),titleInput=inputs.find(x=>x.name==='title');
+    let auto=titleInput.value;
+    kindInput.addEventListener('change',()=>{if(titleInput.value===auto){auto=nextDocumentNumber(kindInput.value);titleInput.value=auto;}});
   }
   if(row.id&&['bills','payments'].includes(key)) documentView(key,row);
   if(key==='companies'&&row.id) {

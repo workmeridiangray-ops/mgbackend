@@ -865,3 +865,24 @@ input,select,textarea{color:var(--ink);border-color:#dedede}
 .ws-starter b,.ws-starter small{display:block}
 .ws-starter b{font-weight:550}
 .ws-starter small{font-size:12px;color:var(--secondary);margin-top:3px}
+
+/* Invoices, quotations and receipts */
+.paper.invoice { white-space:normal; line-height:1.5; }
+.invoice-head { display:flex; justify-content:space-between; gap:24px; flex-wrap:wrap; border-bottom:1px solid var(--line); padding-bottom:12px; margin-bottom:12px; }
+.invoice-head h2 { margin:0 0 6px; }
+.invoice-meta { text-align:right; }
+.invoice-meta h3 { text-transform:uppercase; letter-spacing:.06em; font-size:15px; color:var(--blue); }
+.invoice-meta p,.invoice-to p,.invoice-bank p,.paper .small { margin:0; font-size:13px; }
+.invoice-to,.invoice-bank { margin:12px 0; }
+.invoice-lines { width:100%; border-collapse:collapse; margin:12px 0; font-size:13px; }
+.invoice-lines th,.invoice-lines td { border-bottom:1px solid var(--line); padding:6px 8px; text-align:left; }
+.invoice-lines th:nth-child(n+4),.invoice-lines td:nth-child(n+4) { text-align:right; }
+.invoice-totals { display:grid; grid-template-columns:1fr auto; gap:4px 24px; margin:8px 0 8px auto; max-width:360px; font-size:14px; }
+.invoice-totals dd { text-align:right; margin:0; }
+.invoice-totals .grand { font-weight:700; border-top:1px solid var(--line); padding-top:4px; }
+.paper .warning { color:#9a5b00; font-size:13px; }
+.paper .signature { white-space:pre-line; text-align:right; margin-top:24px; }
+.settings-card { grid-column:1/-1; }
+.settings-list { display:grid; grid-template-columns:max-content 1fr; gap:6px 18px; margin:10px 0; }
+.settings-list dt { color:var(--muted); }
+.settings-list dd { margin:0; overflow-wrap:anywhere; }
