@@ -21,7 +21,8 @@ The recovered copy is commit e965abe; everything after that is new work.
 1. Run any new file in `migrations/` in the Supabase SQL editor (each is safe to run twice).
 2. In Supabase Auth → URL configuration, add the CRM address to the redirect URLs, so invite and
    password-reset emails open the CRM.
-3. Deploy the Worker: `npx wrangler deploy` (secrets stay as they are).
+3. Push to the `recovered-staging-crm` branch. Cloudflare Workers Builds is connected to this repo
+   (since 14 Dec 2026) and runs `npx wrangler deploy` on every push to that branch.
 
 The screens check whether the database has migration 001 and hide the GST, TDS and team fields
 until it does, so deploying the Worker before the migration does not break anything.
